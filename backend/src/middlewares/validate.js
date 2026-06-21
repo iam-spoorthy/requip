@@ -41,6 +41,20 @@ const createUserSchema = z.object({
 
 const updateUserSchema = createUserSchema.partial();
 
+const registerAdminSchema = z.object({
+  username: z.string({ required_error: 'Username is required' })
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(50, 'Username must not exceed 50 characters'),
+  password: z.string({ required_error: 'Password is required' })
+    .min(6, 'Password must be at least 6 characters')
+});
+
+const loginAdminSchema = z.object({
+  username: z.string({ required_error: 'Username is required' }).trim(),
+  password: z.string({ required_error: 'Password is required' })
+});
+
 const validate = (schema) => (req, res, next) => {
   const result = schema.safeParse(req.body);
   if (!result.success) {
@@ -61,5 +75,8 @@ const validate = (schema) => (req, res, next) => {
 module.exports = {
   validate,
   createUserSchema,
-  updateUserSchema
+  updateUserSchema,
+  registerAdminSchema,
+  loginAdminSchema
 };
+

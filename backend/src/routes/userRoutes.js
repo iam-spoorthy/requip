@@ -12,6 +12,10 @@ const {
   createUserSchema, 
   updateUserSchema 
 } = require('../middlewares/validate');
+const { protect } = require('../middlewares/auth');
+
+// Protect all routes under admin login
+router.use(protect);
 
 // Create a new user & Get all users (paginated)
 router.route('/')

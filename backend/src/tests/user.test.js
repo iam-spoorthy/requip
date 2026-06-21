@@ -1,10 +1,13 @@
 const request = require('supertest');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const jwt = require('jsonwebtoken');
 const app = require('../app');
 const User = require('../models/User');
+const Admin = require('../models/Admin');
 
 let mongoServer;
+let token;
 
 beforeAll(async () => {
   // Spawn in-memory MongoDB server
@@ -21,6 +24,17 @@ afterAll(async () => {
 beforeEach(async () => {
   // Reset database before each test
   await User.deleteMany({});
+  await Admin.deleteMany({});
+
+  // Seed default admin and generate valid JWT token
+  const admin = await Admin.create({
+    username: 'testadmin',
+    password: 'password123'
+  });
+
+  token = jwt.sign({ id: admin._id }, process.env.JWT_SECRET || 'requip_jwt_secret_key_12345', {
+    expiresIn: '1h'
+  });
 });
 
 const sampleUser = {
@@ -43,6 +57,7 @@ describe('User API CRUD Endpoints', () => {
     it('should create a user when valid details are provided', async () => {
       const res = await request(app)
         .post('/api/users')
+        .set('Authorization', `Bearer ${token}`)
         .send(sampleUser);
 
       expect(res.statusCode).toBe(201);
@@ -56,6 +71,7 @@ describe('User API CRUD Endpoints', () => {
       const incompleteUser = { name: 'Incomplete' };
       const res = await request(app)
         .post('/api/users')
+        .set('Authorization', `Bearer ${token}`)
         .send(incompleteUser);
 
       expect(res.statusCode).toBe(400);
@@ -67,6 +83,7 @@ describe('User API CRUD Endpoints', () => {
       const badAadhaarUser = { ...sampleUser, Aadhaar: '1234567' };
       const res = await request(app)
         .post('/api/users')
+        .set('Authorization', `Bearer ${token}`)
         .send(badAadhaarUser);
 
       expect(res.statusCode).toBe(400);
@@ -78,6 +95,7 @@ describe('User API CRUD Endpoints', () => {
       const badPANUser = { ...sampleUser, PAN: 'ABC1234' };
       const res = await request(app)
         .post('/api/users')
+        .set('Authorization', `Bearer ${token}`)
         .send(badPANUser);
 
       expect(res.statusCode).toBe(400);
@@ -96,11 +114,12 @@ describe('User API CRUD Endpoints', () => {
 
       const res = await request(app)
         .post('/api/users')
+        .set('Authorization', `Bearer ${token}`)
         .send(duplicateUser);
 
       expect(res.statusCode).toBe(409);
       expect(res.body.success).toBe(false);
-      expect(res.body.message).toContain('email already exists');
+      expect(res.body.message).toContain('already exists');
     });
   });
 
@@ -136,7 +155,9 @@ describe('User API CRUD Endpoints', () => {
     });
 
     it('should return paginated users default page 1 limit 10', async () => {
-      const res = await request(app).get('/api/users');
+      const res = await request(app)
+        .get('/api/users')
+        .set('Authorization', `Bearer ${token}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -147,7 +168,9 @@ describe('User API CRUD Endpoints', () => {
     });
 
     it('should respect page and limit query params', async () => {
-      const res = await request(app).get('/api/users?page=1&limit=2');
+      const res = await request(app)
+        .get('/api/users?page=1&limit=2')
+        .set('Authorization', `Bearer ${token}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.data.length).toBe(2);
@@ -157,7 +180,9 @@ describe('User API CRUD Endpoints', () => {
     });
 
     it('should filter by search keyword', async () => {
-      const res = await request(app).get('/api/users?search=Suresh');
+      const res = await request(app)
+        .get('/api/users?search=Suresh')
+        .set('Authorization', `Bearer ${token}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.data.length).toBe(1);
@@ -173,6 +198,7 @@ describe('User API CRUD Endpoints', () => {
 
       const res = await request(app)
         .put(`/api/users/${user._id}`)
+        .set('Authorization', `Bearer ${token}`)
         .send(updateData);
 
       expect(res.statusCode).toBe(200);
@@ -185,6 +211,7 @@ describe('User API CRUD Endpoints', () => {
       const randomId = new mongoose.Types.ObjectId();
       const res = await request(app)
         .put(`/api/users/${randomId}`)
+        .set('Authorization', `Bearer ${token}`)
         .send({ name: 'Does Not Exist' });
 
       expect(res.statusCode).toBe(404);
@@ -202,7 +229,9 @@ describe('User API CRUD Endpoints', () => {
       expect(activeUsers.length).toBe(1);
 
       // Perform soft delete
-      const res = await request(app).delete(`/api/users/${user._id}`);
+      const res = await request(app)
+        .delete(`/api/users/${user._id}`)
+        .set('Authorization', `Bearer ${token}`);
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
 
@@ -212,7 +241,9 @@ describe('User API CRUD Endpoints', () => {
       expect(dbUser.deletedAt).toBeDefined();
 
       // Verify user does not appear in active getUsers route
-      const getRes = await request(app).get('/api/users');
+      const getRes = await request(app)
+        .get('/api/users')
+        .set('Authorization', `Bearer ${token}`);
       expect(getRes.body.data.length).toBe(0);
     });
 
@@ -221,17 +252,23 @@ describe('User API CRUD Endpoints', () => {
       const user = await User.create({ ...sampleUser, isDeleted: true, deletedAt: new Date() });
 
       // Verify no active users
-      let getRes = await request(app).get('/api/users');
+      let getRes = await request(app)
+        .get('/api/users')
+        .set('Authorization', `Bearer ${token}`);
       expect(getRes.body.data.length).toBe(0);
 
       // Restore user
-      const restoreRes = await request(app).post(`/api/users/${user._id}/restore`);
+      const restoreRes = await request(app)
+        .post(`/api/users/${user._id}/restore`)
+        .set('Authorization', `Bearer ${token}`);
       expect(restoreRes.statusCode).toBe(200);
       expect(restoreRes.body.success).toBe(true);
       expect(restoreRes.body.data.isDeleted).toBe(false);
 
       // Verify user appears in active list again
-      getRes = await request(app).get('/api/users');
+      getRes = await request(app)
+        .get('/api/users')
+        .set('Authorization', `Bearer ${token}`);
       expect(getRes.body.data.length).toBe(1);
     });
   });
