@@ -16,10 +16,26 @@ import {
   AlertCircle,
   Users,
   Eye,
-  RefreshCw
+  RefreshCw,
+  Lock,
+  LogOut,
+  Key
 } from 'lucide-react';
 
 export default function App() {
+  // Authentication State
+  const [token, setToken] = useState(localStorage.getItem('adminToken') || '');
+  const [adminUser, setAdminUser] = useState(
+    localStorage.getItem('adminUser') ? JSON.parse(localStorage.getItem('adminUser')) : null
+  );
+  
+  // Auth Form State
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
+
   // State variables
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -33,6 +49,49 @@ export default function App() {
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const handleLogout = () => {
+    setToken('');
+    setAdminUser(null);
+    localStorage.removeItem('adminToken');
+    localStorage.removeItem('adminUser');
+  };
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    if (!authUsername.trim() || !authPassword) {
+      setAuthError('All fields are required');
+      return;
+    }
+    setAuthError('');
+    setAuthLoading(true);
+
+    try {
+      const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: authUsername.toLowerCase(), password: authPassword })
+      });
+      const result = await response.json();
+
+      if (response.ok && result.success) {
+        setToken(result.token);
+        setAdminUser(result.data);
+        localStorage.setItem('adminToken', result.token);
+        localStorage.setItem('adminUser', JSON.stringify(result.data));
+        setAuthUsername('');
+        setAuthPassword('');
+        showToast(authMode === 'login' ? 'Welcome back!' : 'Admin registered successfully!');
+      } else {
+        setAuthError(result.message || 'Authentication failed');
+      }
+    } catch (err) {
+      setAuthError('Failed to connect to authentication server');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
   const [editingUser, setEditingUser] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
@@ -52,8 +111,25 @@ export default function App() {
   // Toast Notifications
   const [toasts, setToasts] = useState([]);
 
+  const authenticatedFetch = async (url, options = {}) => {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        ...options.headers,
+        'Authorization': `Bearer ${token}`
+      }
+    });
+    if (res.status === 401) {
+      handleLogout();
+      showToast('Session expired. Please sign in again.', 'error');
+      throw new Error('Unauthorized');
+    }
+    return res;
+  };
+
   // Fetch Users
   const fetchUsers = async () => {
+    if (!token) return;
     setLoading(true);
     try {
       const queryParams = new URLSearchParams({
@@ -64,7 +140,7 @@ export default function App() {
         includeDeleted: deleteFilter || 'false'
       });
 
-      const response = await fetch(`/api/users?${queryParams}`);
+      const response = await authenticatedFetch(`/api/users?${queryParams}`);
       const result = await response.json();
       
       if (result.success) {
@@ -74,7 +150,9 @@ export default function App() {
         showToast(result.message || 'Failed to fetch users', 'error');
       }
     } catch (error) {
-      showToast('Error connecting to backend server', 'error');
+      if (error.message !== 'Unauthorized') {
+        showToast('Error connecting to backend server', 'error');
+      }
     } finally {
       setLoading(false);
     }
@@ -82,15 +160,12 @@ export default function App() {
 
   // Fetch Stats for the dashboard header
   const fetchStats = async () => {
+    if (!token) return;
     try {
-      // We will make three quick parallel queries or a consolidated query.
-      // Since our API is standard, we can call/api/users with limits to get counts.
-      // Let's call /api/users?limit=1&includeDeleted=true to get overall counts,
-      // and filter active/deleted to extract count statistics dynamically.
       const [resAll, resActive, resDeleted] = await Promise.all([
-        fetch('/api/users?limit=1&includeDeleted=true'),
-        fetch('/api/users?limit=1'),
-        fetch('/api/users?limit=1&includeDeleted=only')
+        authenticatedFetch('/api/users?limit=1&includeDeleted=true'),
+        authenticatedFetch('/api/users?limit=1'),
+        authenticatedFetch('/api/users?limit=1&includeDeleted=only')
       ]);
       const [all, active, deleted] = await Promise.all([
         resAll.json(),
@@ -109,9 +184,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchUsers();
-    fetchStats();
-  }, [currentPage, search, statusFilter, deleteFilter]);
+    if (token) {
+      fetchUsers();
+      fetchStats();
+    }
+  }, [currentPage, search, statusFilter, deleteFilter, token]);
 
   // Toast Helper
   const showToast = (message, type = 'success') => {
@@ -211,7 +288,7 @@ export default function App() {
       const url = editingUser ? `/api/users/${editingUser._id}` : '/api/users';
       const method = editingUser ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await authenticatedFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -292,7 +369,7 @@ export default function App() {
   const handleDelete = async (id) => {
     if (!window.confirm('Are you sure you want to soft delete this user?')) return;
     try {
-      const response = await fetch(`/api/users/${id}`, { method: 'DELETE' });
+      const response = await authenticatedFetch(`/api/users/${id}`, { method: 'DELETE' });
       const result = await response.json();
       
       if (response.ok && result.success) {
@@ -303,14 +380,16 @@ export default function App() {
         showToast(result.message || 'Delete operation failed', 'error');
       }
     } catch (e) {
-      showToast('Error communicating with backend', 'error');
+      if (e.message !== 'Unauthorized') {
+        showToast('Error communicating with backend', 'error');
+      }
     }
   };
 
   // Restore User
   const handleRestore = async (id) => {
     try {
-      const response = await fetch(`/api/users/${id}/restore`, { method: 'POST' });
+      const response = await authenticatedFetch(`/api/users/${id}/restore`, { method: 'POST' });
       const result = await response.json();
 
       if (response.ok && result.success) {
@@ -321,7 +400,9 @@ export default function App() {
         showToast(result.message || 'Restore operation failed', 'error');
       }
     } catch (e) {
-      showToast('Error communicating with backend', 'error');
+      if (e.message !== 'Unauthorized') {
+        showToast('Error communicating with backend', 'error');
+      }
     }
   };
 
@@ -352,7 +433,7 @@ export default function App() {
   };
 
   return (
-    <div className="dashboard">
+    <div className="dashboard-container" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* Toast Notifications */}
       <div className="toast-container" role="alert" aria-live="assertive">
         {toasts.map(toast => (
@@ -372,35 +453,123 @@ export default function App() {
         ))}
       </div>
 
-      {/* Dashboard Top Header */}
-      <header className="dash-header">
-        <div className="dash-title">
-          <h1>ReQuip Space</h1>
-          <p>Secure Enterprise User Database Portal</p>
-        </div>
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          {/* Quick Stats Panel */}
-          <div className="glass-card" style={{ display: 'flex', padding: '0.5rem 1.25rem', gap: '1.5rem', borderRadius: 'var(--radius-md)' }}>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Total</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--primary)' }}>{stats.total}</div>
+      {!token ? (
+        // Glassmorphic Login Screen
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', flex: 1, padding: '2rem' }}>
+          <div className="glass-card animate-scale-up" style={{ width: '100%', maxWidth: '440px', padding: '2.5rem', borderRadius: 'var(--radius-lg)' }}>
+            <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
+              <div style={{ display: 'inline-flex', padding: '0.75rem', borderRadius: 'var(--radius-full)', background: 'linear-gradient(135deg, hsla(217, 91%, 60%, 0.1) 0%, hsla(262, 83%, 58%, 0.1) 100%)', border: '1px solid var(--border-glass-active)', marginBottom: '1rem', color: 'var(--primary)' }}>
+                <Key size={32} />
+              </div>
+              <h1 style={{ fontSize: '2rem', background: 'linear-gradient(135deg, var(--text-primary) 30%, var(--primary) 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', marginBottom: '0.25rem' }}>ReQuip Space</h1>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Secure Admin Access Portal</p>
             </div>
-            <div style={{ textAlign: 'center', borderLeft: '1px solid var(--border-glass)', paddingLeft: '1.5rem' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Active</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--success)' }}>{stats.active}</div>
-            </div>
-            <div style={{ textAlign: 'center', borderLeft: '1px solid var(--border-glass)', paddingLeft: '1.5rem' }}>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Deleted</div>
-              <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--danger)' }}>{stats.deleted}</div>
-            </div>
-          </div>
 
-          <button className="btn btn-primary" onClick={openCreateModal}>
-            <Plus size={20} />
-            <span>Add User</span>
-          </button>
+            {/* Tab Switched Controls */}
+            <div style={{ display: 'flex', borderBottom: '1px solid var(--border-glass)', marginBottom: '1.5rem' }}>
+              <button 
+                type="button" 
+                style={{ flex: 1, padding: '0.75rem', background: 'transparent', border: 'none', borderBottom: authMode === 'login' ? '2px solid var(--primary)' : 'none', color: authMode === 'login' ? 'var(--text-primary)' : 'var(--text-muted)', fontWeight: '600', cursor: 'pointer' }}
+                onClick={() => { setAuthMode('login'); setAuthError(''); }}
+              >
+                Sign In
+              </button>
+              <button 
+                type="button" 
+                style={{ flex: 1, padding: '0.75rem', background: 'transparent', border: 'none', borderBottom: authMode === 'register' ? '2px solid var(--primary)' : 'none', color: authMode === 'register' ? 'var(--text-primary)' : 'var(--text-muted)', fontWeight: '600', cursor: 'pointer' }}
+                onClick={() => { setAuthMode('register'); setAuthError(''); }}
+              >
+                Create Account
+              </button>
+            </div>
+
+            {authError && (
+              <div className="animate-fade-in" style={{ padding: '0.75rem 1rem', background: 'var(--danger-glow)', border: '1px solid hsla(350, 89%, 60%, 0.2)', borderRadius: 'var(--radius-md)', color: 'var(--danger)', fontSize: '0.875rem', display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                <AlertCircle size={16} />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAuthSubmit}>
+              <div className="form-group">
+                <label htmlFor="authUsername">Username</label>
+                <input 
+                  type="text" 
+                  id="authUsername" 
+                  value={authUsername} 
+                  onChange={(e) => setAuthUsername(e.target.value)} 
+                  placeholder="admin_user"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '2rem' }}>
+                <label htmlFor="authPassword">Password</label>
+                <input 
+                  type="password" 
+                  id="authPassword" 
+                  value={authPassword} 
+                  onChange={(e) => setAuthPassword(e.target.value)} 
+                  placeholder="••••••••"
+                  required
+                />
+              </div>
+
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={authLoading}>
+                {authLoading ? (
+                  <RefreshCw className="animate-fade-in" size={20} style={{ animation: 'spin 1.5s linear infinite' }} />
+                ) : (
+                  <>
+                    <Lock size={18} />
+                    <span>{authMode === 'login' ? 'Authorize Access' : 'Create Admin Account'}</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
         </div>
-      </header>
+      ) : (
+        // Main Dashboard View (Protected)
+        <div className="dashboard animate-fade-in" style={{ flex: 1 }}>
+          {/* Dashboard Top Header */}
+          <header className="dash-header">
+            <div className="dash-title">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <h1>ReQuip Space</h1>
+                <span style={{ fontSize: '0.75rem', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-glass)', padding: '2px 8px', borderRadius: 'var(--radius-full)', color: 'var(--text-secondary)' }}>
+                  Admin: {adminUser?.username}
+                </span>
+              </div>
+              <p>Secure Enterprise User Database Portal</p>
+            </div>
+            <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              {/* Quick Stats Panel */}
+              <div className="glass-card" style={{ display: 'flex', padding: '0.5rem 1.25rem', gap: '1.5rem', borderRadius: 'var(--radius-md)' }}>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Total</div>
+                  <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--primary)' }}>{stats.total}</div>
+                </div>
+                <div style={{ textAlign: 'center', borderLeft: '1px solid var(--border-glass)', paddingLeft: '1.5rem' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Active</div>
+                  <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--success)' }}>{stats.active}</div>
+                </div>
+                <div style={{ textAlign: 'center', borderLeft: '1px solid var(--border-glass)', paddingLeft: '1.5rem' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Deleted</div>
+                  <div style={{ fontSize: '1.2rem', fontWeight: '700', color: 'var(--danger)' }}>{stats.deleted}</div>
+                </div>
+              </div>
+
+              <button className="btn btn-primary" onClick={openCreateModal}>
+                <Plus size={20} />
+                <span>Add User</span>
+              </button>
+
+              <button className="btn btn-secondary" onClick={handleLogout} title="Log Out" style={{ minWidth: 'auto', padding: '0.75rem' }}>
+                <LogOut size={20} />
+              </button>
+            </div>
+          </header>
 
       {/* Search & Filter Controls */}
       <section className="glass-card" style={{ padding: '1.25rem', borderRadius: 'var(--radius-md)', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -812,6 +981,8 @@ export default function App() {
               </div>
             </form>
           </div>
+        </div>
+      )}
         </div>
       )}
     </div>
